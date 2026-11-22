@@ -1,0 +1,9 @@
+{
+  "seed": 0, "render_width": 192, "batch": 8, "sdf_resolution": 64,
+  "steps": {"object": 60, "translation": 40, "joint": 50, "finger": 25},
+  "lr": 0.002, "mask_weight": 1.0, "depth_weight": 8.0,
+  "contact_weight": 18.0, "penetration_weight": 2000.0,
+  "time_weight": 0.2, "prior_weight": 0.08,
+  "candidate_distance_m": 0.018, "candidate_pixels": 10,
+  "finger_radius_fraction": 0.055, "trial_degrees": 5
+}

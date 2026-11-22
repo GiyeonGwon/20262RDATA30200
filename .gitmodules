@@ -1,0 +1,9 @@
+[submodule "submodules/do-as-i-do"]
+	path = submodules/do-as-i-do
+	url = https://github.com/malik-group/do-as-i-do.git
+[submodule "submodules/haptic"]
+	path = submodules/haptic
+	url = https://github.com/JudyYe/haptic.git
+[submodule "submodules/MoGe"]
+	path = submodules/MoGe
+	url = https://github.com/microsoft/MoGe.git
