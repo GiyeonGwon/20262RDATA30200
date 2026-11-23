@@ -36,7 +36,7 @@ def track(work, anchor, settings):
     sys.path.insert(0, str(Path.cwd()))
     from estimater import FoundationPose
 
-    K = np.load(work/'K.npy')
+    K = np.load(work/'K.npy').astype(np.float32)
     paths = sorted((work/'all_frames').glob('*.png'))
     def inputs(i):
         rgb = cv2.cvtColor(cv2.imread(str(paths[i])), cv2.COLOR_BGR2RGB)

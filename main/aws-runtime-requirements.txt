@@ -1,0 +1,4 @@
+smplx
+rtree
+fast-simplification
+imageio[ffmpeg]

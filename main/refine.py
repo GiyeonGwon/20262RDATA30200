@@ -1,4 +1,4 @@
-"""Shared metric scale, hand translation, global interaction, then selective flexion."""
+"""Refine object and hand pose while preserving HaPTIC hand translation by default."""
 import json
 import math
 import os
@@ -269,5 +269,5 @@ def solve(root,name,work,mesh_path,anchor,cfg):
     mesh = prepare_mesh(mesh_path)
     count = len(list((root/"data"/name/"frames").glob("*.jpg")))
     fit = Fit(root,work,mesh,anchor,count,cfg)
-    fit.fit()
+    fit.fit(freeze_hand_translation=True)
     write_results(root,name,fit,mesh,work)

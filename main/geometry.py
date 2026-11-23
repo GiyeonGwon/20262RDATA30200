@@ -14,17 +14,30 @@ def prepare_mesh(path):
     mesh.fix_normals()
     if not mesh.is_volume:
         trimesh.repair.fill_holes(mesh)
-    if not mesh.is_volume:
-        # Reconstruct a closed surface on a grid in the original object coordinates.
-        grid = mesh.voxelized(mesh.extents.max()/96).fill()
-        mesh = grid.marching_cubes.copy()
-        mesh.apply_transform(grid.transform)
-    if len(mesh.faces) > 10000:
-        mesh = mesh.simplify_quadric_decimation(face_count=10000)
-    mesh.fix_normals()
-    if not mesh.is_volume or len(mesh.faces) > 10000 or len(mesh.vertices) > 30000:
-        raise ValueError("Could not produce a closed object mesh within course limits")
-    return mesh
+
+    def submission_mesh(candidate):
+        if len(candidate.faces) > 10000:
+            candidate = candidate.simplify_quadric_decimation(face_count=10000)
+        candidate.fix_normals()
+        if candidate.is_volume and len(candidate.faces) <= 10000 and len(candidate.vertices) <= 30000:
+            return candidate
+        return None
+
+    if mesh.is_volume:
+        candidate = submission_mesh(mesh.copy())
+        if candidate is not None:
+            return candidate
+
+    # Try coarser closed surfaces if simplification opens holes.
+    extent = mesh.extents.max()
+    for resolution in (96, 88, 80, 72, 64, 56, 48, 40, 32):
+        grid = mesh.voxelized(extent / resolution).fill()
+        surface = grid.marching_cubes.copy()
+        surface.apply_transform(grid.transform)
+        candidate = submission_mesh(surface)
+        if candidate is not None:
+            return candidate
+    raise ValueError("Could not produce a closed object mesh within course limits")
 
 
 class DistanceField:

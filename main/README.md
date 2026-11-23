@@ -27,6 +27,38 @@ The new cache links to its inputs; retain the old preprocessing files.
 The old motion and tracking outputs are unused. Check the final result with
 `python tools/overlay.py --video_id easy_01 --side-by-side --out results/easy_01_overlay.mp4`.
 
+### AWS runs after setup
+
+Run the pipeline from the existing FoundationPose environment. Install the
+additional runtime dependencies once when updating an existing environment.
+
+```bash
+conda run -n foundationpose python -m pip install -r main/aws-runtime-requirements.txt
+conda run --no-capture-output -n foundationpose python main/run.py check
+conda run --no-capture-output -n foundationpose python -u main/run.py run --video easy_02
+```
+
+The six object prompts are already committed. Use a different `--video` value
+for each sequence, or omit it to process all six. On the current AWS machine,
+keep the converted `mano_models/MANO_RIGHT.pkl` already used by the successful
+run. Keep SAM3, SAM3D, MoGe and HaPTIC in their existing Conda environments.
+
+To reuse a completed FoundationPose cache for a video with the same frames and
+prompt, use `--refine-cache` with its exact directory. For the current AWS
+`easy_01` cache:
+
+```bash
+conda run --no-capture-output -n foundationpose python -u main/run.py run \
+  --video easy_01 --refine-cache work/easy_01/96c52adefe764ff8
+```
+
+Both commands write to `results/`. To generate a video from a completed result:
+
+```bash
+conda run --no-capture-output -n foundationpose python tools/overlay.py \
+  --video_id easy_02 --side-by-side
+```
+
 The object mesh is scaled once before bidirectional anchor-based tracking.
 Candidate poses are evaluated by hand-occlusion-aware silhouette overlap
 and depth consistency. Sustained disagreement triggers registration.
@@ -34,6 +66,7 @@ Short occlusions can use a stable recent hand-object relationship; holds
 between close accepted observations are interpolated. Unobserved sequence
 ends still receive poses. foundationpose.npz contains poses, initial scale
 and per-frame source. Thresholds in config.json are shared across videos.
-Refinement optimizes object scale/pose, hand translation, joint global
-poses and selected finger flexion in sequence. Output is in meters in
-the fixed OpenCV camera frame.
+Refinement optimizes object scale and pose, then joint hand rotation and
+object pose, then selected finger flexion. Each frame uses its original
+HaPTIC hand translation throughout refinement. Output is in meters in the
+fixed OpenCV camera frame.

@@ -175,8 +175,15 @@ def run_stages(name, frames, work, prompt, config):
     stage("mesh", reconstruct_anchor)
     stage("foundationpose", lambda: model("foundationpose", SUB/"FoundationPose",
           MAIN/"track_pose.py", work, anchor, json.dumps(config["tracking"])))
+    refine_cached(name, work, anchor, config)
+
+
+def refine_cached(name, work, anchor, config):
     from refine import solve
-    solve(ROOT, name, work, ref_masks / "object/object.obj", anchor, config)
+
+    mesh = work / f"video_segmentation/masks/frame_{anchor:06d}_masks/object/object.obj"
+    print(f"[{name}] Refinement with fixed HaPTIC hand translation", flush=True)
+    solve(ROOT, name, work, mesh, anchor, config)
 
 
 def main():
@@ -186,7 +193,10 @@ def main():
     parser.add_argument("--frame", type=int, default=0, help="Reference frame for prompt collection")
     parser.add_argument("--work", type=Path, default=ROOT / "work")
     parser.add_argument("--reuse-preprocessing", type=Path, help="Completed cache for this video and prompt")
+    parser.add_argument("--refine-cache", type=Path, help="Run only refinement using a completed cache")
     args = parser.parse_args()
+    if args.refine_cache and (args.action != "run" or not args.video or args.reuse_preprocessing):
+        parser.error("--refine-cache requires run --video and cannot be combined with --reuse-preprocessing")
     if args.reuse_preprocessing and not args.video:
         parser.error("--reuse-preprocessing requires --video")
     config = json.loads((MAIN / "config.json").read_text())
@@ -205,7 +215,13 @@ def main():
                 ignore.write_text("*\n")
             with (args.work / (name + ".lock")).open("a") as lock:
                 fcntl.flock(lock, fcntl.LOCK_EX)
-                reconstruct(name, frames, args.work.resolve(), config, args.reuse_preprocessing)
+                if args.refine_cache:
+                    cache = args.refine_cache.resolve()
+                    if cache.parent.name != name or not (cache / "foundationpose.done").is_file():
+                        parser.error("--refine-cache must point to a completed FoundationPose cache for --video")
+                    refine_cached(name, cache, read_prompt(name, frames)["frame"], config)
+                else:
+                    reconstruct(name, frames, args.work.resolve(), config, args.reuse_preprocessing)
     if args.action == "check":
         print("MANO:", (ROOT / "mano_models/MANO_RIGHT.pkl").is_file())
         for p in SOURCES:
