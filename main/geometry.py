@@ -1,33 +1,9 @@
 """OpenCV projection, mesh preparation, differentiable rendering and signed distances."""
-import json
 
 import numpy as np
 from scipy.ndimage import distance_transform_edt
-from scipy.spatial.transform import Rotation, Slerp
 import torch
 import torch.nn.functional as fn
-
-
-def object_trajectory(path, count):
-    data = json.loads(path.read_text())
-    if data["frame"] != "camera_frame":
-        raise ValueError("Do As I Do camera-frame layout required")
-    poses = {}
-    for item in data["objects"]:
-        index = item.get("frame_idx", item.get("frame_index"))
-        if index is not None:
-            p = item["local_to_scene"]
-            poses[int(index)] = (p["quat_wxyz_camera_frame"], p["translation_camera_frame"])
-    ids = sorted(poses)
-    if not ids or ids[0] < 0 or ids[-1] >= count:
-        raise ValueError("Invalid tracker frame indices")
-    quats, xyz = map(np.asarray, zip(*(poses[i] for i in ids)))
-    rot = Rotation.from_quat(quats[:, [1,2,3,0]])
-    frames = np.arange(count)
-    if len(ids) > 1:
-        rot = Slerp(ids, rot)(np.clip(frames, ids[0], ids[-1]))
-    matrices = np.broadcast_to(rot.as_matrix(), (count,3,3)).copy()
-    return matrices, np.stack([np.interp(frames, ids, col) for col in xyz.T], axis=-1)
 
 
 def prepare_mesh(path):
@@ -49,18 +25,6 @@ def prepare_mesh(path):
     if not mesh.is_volume or len(mesh.faces) > 10000 or len(mesh.vertices) > 30000:
         raise ValueError("Could not produce a closed object mesh within course limits")
     return mesh
-
-
-def initial_scale(mesh, matrix, depth, mask, K):
-    valid = (mask > 0) & np.isfinite(depth) & (depth > 0)
-    y, x = np.nonzero(valid)
-    if len(x) < 8:
-        raise ValueError("Insufficient anchor depth inside the SAM3 object mask")
-    z = depth[valid]
-    xy = np.column_stack([(x-K[0,2])*z/K[0,0], (y-K[1,2])*z/K[1,1]])
-    span = np.diff(np.percentile(xy,[2,98],axis=0), axis=0)[0]
-    extent = np.ptp(mesh.vertices @ matrix.T, axis=0)[:2]
-    return float(np.linalg.norm(span)/np.linalg.norm(extent))
 
 
 class DistanceField:

@@ -65,11 +65,51 @@ def model(env_name, cwd, script, *args):
     call(cmd, cwd, {**os.environ, "PYTHONHASHSEED": "0", "TAPNET_DIR": str(RECON / "modules/tapnet")})
 
 
-def reconstruct(name, frames, work_root, config):
+SOURCES = [SUB/"FoundationPose/estimater.py", RECON/"modules/sam3/sam3",
+           RECON/"modules/sam-3d-objects/generate_mesh_sam3d.py",
+           SUB/"haptic/demo.py", SUB/"MoGe/moge/model/v3.py"]
+
+
+def reuse_preprocessing(old, work, frames, anchor):
+    import numpy as np
+    from PIL import Image
+
+    if old.parent.name != frames[0].parents[1].name:
+        raise ValueError("Select the cache for the requested video")
+    labels = ("frames", "masks", "depth", "hand", "mesh")
+    for label in labels:
+        if not (old / (label + ".done")).is_file():
+            raise ValueError(f"Incomplete preprocessing: {label}")
+    hand = np.load(old/"hand.npz")
+    if len(hand["pose"]) != len(frames) or np.load(old/"K.npy").shape != (3,3):
+        raise ValueError("Invalid cached hand sequence or intrinsics")
+    for frame in frames:
+        mask_dir = old/"video_segmentation/masks"/("frame_"+frame.stem+"_masks")
+        files = [old/"all_frames"/(frame.stem+".png"), old/"depth"/(frame.stem+".npy"),
+                 mask_dir/"object.png", mask_dir/"right_hand_0.png"]
+        if any(not f.is_file() or not f.stat().st_size for f in files):
+            raise ValueError(f"Missing cached data for {frame}")
+    rgb = np.asarray(Image.open(frames[anchor]).convert("RGB"),dtype=float)
+    cached = np.asarray(Image.open(old/"all_frames"/f"{anchor:06}.png").convert("RGB"),dtype=float)
+    if rgb.shape != cached.shape or np.abs(rgb-cached).mean() > 5:
+        raise ValueError("Cached anchor differs from input")
+    mask_dir = old/"video_segmentation/masks"/f"frame_{anchor:06}_masks"
+    if not (mask_dir/"object/object.obj").is_file() or not (old/"anchor_mesh/object/object.obj").is_file():
+        raise ValueError("Anchor mesh missing")
+    for name in ("all_frames","video_segmentation","depth","K.npy","hand.npz","anchor_mesh","video.mp4"):
+        dest = work/name
+        if dest.exists() and dest.resolve() != (old/name).resolve():
+            raise ValueError(f"Cache conflict: {dest}")
+        if not dest.exists():
+            dest.symlink_to(old/name)
+    for label in labels:
+        (work/(label+".done")).touch()
+    print(f"Reusing preprocessing from {old}", flush=True)
+
+
+def reconstruct(name, frames, work_root, config, reuse):
     prompt = read_prompt(name, frames)
-    expected = [RECON/"modules/Fast-SAM3D/track_object.py", RECON/"modules/sam3/sam3",
-                RECON/"modules/sam-3d-objects/generate_mesh_sam3d.py", RECON/"modules/tapnet",
-                SUB/"haptic/demo.py", SUB/"MoGe/moge/model/v3.py"]
+    expected = SOURCES
     missing = [str(p.relative_to(ROOT)) for p in expected if not p.exists()]
     if missing:
         raise SystemExit("Missing model sources (see main/README.md): " + ", ".join(missing))
@@ -78,10 +118,14 @@ def reconstruct(name, frames, work_root, config):
     for p in [*frames, *sorted(MAIN.glob("*.py")), ROOT / "mano_models/MANO_RIGHT.pkl"]:
         digest.update(p.read_bytes())
     for repo in [RECON.parent, *[p for p in sorted((RECON/"modules").iterdir()) if (p/".git").exists()],
-                 SUB / "haptic", SUB / "MoGe"]:
+                 SUB / "haptic", SUB / "MoGe", SUB/"FoundationPose"]:
         digest.update(subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo))
+    if reuse:
+        digest.update(str(reuse.resolve()).encode())
     work = work_root / name / digest.hexdigest()[:16]
     work.mkdir(parents=True, exist_ok=True)
+    if reuse:
+        reuse_preprocessing(reuse.resolve(), work, frames, prompt["frame"])
     return run_stages(name, frames, work, prompt, config)
 
 
@@ -129,39 +173,8 @@ def run_stages(name, frames, work, prompt, config):
         shutil.copytree(isolated / "object", ref_masks / "object", dirs_exist_ok=True)
         shutil.copy2(isolated / "layout.json", ref_masks / "layout.json")
     stage("mesh", reconstruct_anchor)
-    # TAPIR samples the first mask file by name, even when that mask is blank.
-    # Its mask directory contains only observed frames, with original indices.
-    velocity_masks = work / "tapir_masks"
-    def velocity():
-        from PIL import Image
-        for i in range(len(frames)):
-            path = masks / f"frame_{i:06d}_masks/object.png"
-            with Image.open(path) as mask:
-                has_object = mask.getbbox() is not None
-            if has_object:
-                link = velocity_masks / path.parent.name / path.name
-                link.parent.mkdir(parents=True, exist_ok=True)
-                if not link.exists():
-                    link.symlink_to(path)
-        return model("tapnet", RECON / "scripts", "tapir_velocity_tracking.py",
-                                     "--video", video, "--mask-dir", velocity_masks, "--object", "object",
-                                     "--checkpoint", RECON / "weights/tapnet/bootstapir_checkpoint_v2.pt")
-    stage("velocity", velocity)
-    track_dir = work / "obj_tracking_out/object"
-    def track():
-        model("sam3d", RECON / "modules/Fast-SAM3D", "track_object.py",
-              "--config", "checkpoints/hf/pipeline.yaml", "--vid_dir", work, "--masks_root", masks,
-              "--object_name", "object", "--init_frame", anchor, "--output_dir", track_dir,
-              "--guidance_strength", 1, "--save_layout", "--fix_scale_to_init_frame",
-              "--pose_guidance_strength", 0.5, "--num_pose_samples", 25, "--scoring_metric",
-              "render_iou", "--pose_selection", "cluster", "--cluster_dist_thresh", 0.3,
-              "--cluster_min_size", 3, "--cluster_w_rot", 1.5, "--chain_poses", "--post_optimize",
-              "--no-enable_shape_icp", "--chain_on_diffusion", "--enable_ss_cache", "--euler_steps", 25,
-              "--rotvel_json", work / "perframe_tracking_object/motion_stats.json")
-        model("sam3d", RECON / "scripts", "convert_layout_to_camera_frame.py",
-              "--input", track_dir / "combined_visualization/layout.json",
-              "--output", work / "layout_camera_frame.json")
-    stage("track", track)
+    stage("foundationpose", lambda: model("foundationpose", SUB/"FoundationPose",
+          MAIN/"track_pose.py", work, anchor, json.dumps(config["tracking"])))
     from refine import solve
     solve(ROOT, name, work, ref_masks / "object/object.obj", anchor, config)
 
@@ -172,7 +185,10 @@ def main():
     parser.add_argument("--video", choices=COUNTS)
     parser.add_argument("--frame", type=int, default=0, help="Reference frame for prompt collection")
     parser.add_argument("--work", type=Path, default=ROOT / "work")
+    parser.add_argument("--reuse-preprocessing", type=Path, help="Completed cache for this video and prompt")
     args = parser.parse_args()
+    if args.reuse_preprocessing and not args.video:
+        parser.error("--reuse-preprocessing requires --video")
     config = json.loads((MAIN / "config.json").read_text())
     if args.action == "prompt" and not args.video:
         parser.error("prompt requires --video")
@@ -189,12 +205,10 @@ def main():
                 ignore.write_text("*\n")
             with (args.work / (name + ".lock")).open("a") as lock:
                 fcntl.flock(lock, fcntl.LOCK_EX)
-                reconstruct(name, frames, args.work.resolve(), config)
+                reconstruct(name, frames, args.work.resolve(), config, args.reuse_preprocessing)
     if args.action == "check":
         print("MANO:", (ROOT / "mano_models/MANO_RIGHT.pkl").is_file())
-        for p in [RECON / "modules/Fast-SAM3D/track_object.py", RECON / "modules/sam3/sam3",
-                  RECON / "modules/sam-3d-objects/generate_mesh_sam3d.py", RECON / "modules/tapnet",
-                  SUB / "haptic/demo.py", SUB / "MoGe/moge/model/v3.py"]:
+        for p in SOURCES:
             print("ready" if p.exists() else "missing", p.relative_to(ROOT))
 
 

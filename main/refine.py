@@ -4,15 +4,14 @@ import math
 import os
 from pathlib import Path
 
-import cv2
 import numpy as np
 import smplx
 import torch
 import torch.nn.functional as fn
 from pytorch3d.transforms import axis_angle_to_matrix, matrix_to_axis_angle
 
-from geometry import (DistanceField, Observations, Renderer, initial_scale,
-                      object_trajectory, observed_loss, prepare_mesh)
+from geometry import (DistanceField, Observations, Renderer,
+                      observed_loss, prepare_mesh)
 
 # MANO kinematic order: index, middle, little, ring, thumb. These are skin vertices.
 TIPS = [317, 444, 673, 556, 745]
@@ -30,15 +29,12 @@ class Fit:
         self.ofaces = torch.tensor(mesh.faces.copy(),dtype=torch.int32,device=self.device)
         self.vertices = self.tensor(mesh.vertices.copy())
         self.field = DistanceField(mesh,cfg["sdf_resolution"],self.device)
-        R, t = object_trajectory(work/"layout_camera_frame.json",count)
-        depth = np.load(work/f"depth/{anchor:06d}.npy")
-        mask = cv2.imread(str(work/f"video_segmentation/masks/frame_{anchor:06d}_masks/object.png"),0)
-        K = np.load(work/"K.npy")
-        self.s0 = initial_scale(mesh,R[anchor],depth,mask,K)
-        if not np.isfinite(self.s0) or self.s0 <= 0 or t[anchor,2] <= 0:
-            raise ValueError("Invalid metric initialization")
-        # Anchor the depth scale once; retain the tracker's relative 6D motion.
-        t *= np.median(depth[(mask>0)&(depth>0)])/t[anchor,2]
+        track = np.load(work/"foundationpose.npz")
+        poses = track["poses"]
+        self.s0 = float(track["scale"])
+        if poses.shape != (count,4,4) or not np.isfinite(poses).all() or not self.s0 > 0:
+            raise ValueError("Invalid metric trajectory")
+        R,t = poses[:,:3,:3],poses[:,:3,3]
         self.R0, self.t0 = self.tensor(R), self.tensor(t)
         init = np.load(work/"hand.npz")
         self.betas = self.tensor(init["betas"]).reshape(1,10)

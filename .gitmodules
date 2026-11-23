@@ -7,3 +7,6 @@
 [submodule "submodules/MoGe"]
 	path = submodules/MoGe
 	url = https://github.com/microsoft/MoGe.git
+[submodule "submodules/FoundationPose"]
+	path = submodules/FoundationPose
+	url = https://github.com/NVlabs/FoundationPose.git

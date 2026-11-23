@@ -1,4 +1,5 @@
 {
+  "tracking": {"min_visibility": 0.35, "min_score": 0.25, "retry_frames": 2, "max_gap": 12},
   "seed": 0, "render_width": 192, "batch": 8, "sdf_resolution": 64,
   "steps": {"object": 60, "translation": 40, "joint": 50, "finger": 25},
   "lr": 0.002, "mask_weight": 1.0, "depth_weight": 8.0,
