@@ -194,10 +194,13 @@ class Fit:
             loss = loss + c["time_weight"]*(value[curr]-value[prev]).square().sum()
         return loss/self.count
 
-    def fit(self):
+    def fit(self, *, freeze_hand_translation=False):
         stages = {"object":[self.logscale,self.orot,self.ot],
                   "translation":[self.ht], "joint":[self.hrot,self.ht,self.orot,self.ot],
                   "finger":[self.delta]}
+        if freeze_hand_translation:
+            del stages['translation']
+            stages['joint'] = [self.hrot, self.orot, self.ot]
         for stage,params in stages.items():
             if stage in ("joint","finger"):
                 self.find_candidates()
@@ -226,7 +229,7 @@ class Fit:
 
 
 @torch.no_grad()
-def write_results(root, name, fit, mesh, work):
+def write_results(root, name, fit, mesh, work, *, dest=None):
     scale = float(fit.logscale.exp()*fit.s0)
     mesh.apply_scale(scale)
     center = fit.tensor(mesh.centroid.copy())
@@ -248,8 +251,8 @@ def write_results(root, name, fit, mesh, work):
                mano={k:values[k] for k in keys[:4]},
                object=dict(mesh=name+".glb",rot6d=values["rot6d"],transl=values["object_t"]))
     doc["mano"]["betas"] = numbers(fit.betas.cpu().numpy()[0])
-    dest = root/"results"
-    dest.mkdir(exist_ok=True)
+    dest = root/"results" if dest is None else dest
+    dest.mkdir(parents=True, exist_ok=True)
     blob = mesh.export(file_type="glb")
     if len(blob)>50_000_000:
         raise ValueError("GLB exceeds upload limit")
