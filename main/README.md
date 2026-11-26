@@ -38,6 +38,21 @@ conda run --no-capture-output -n foundationpose python main/run.py check
 conda run --no-capture-output -n foundationpose python -u main/run.py run --video easy_02
 ```
 
+Before running the remaining videos on AWS, test one real frame with MoGe-3
+and verify the HaPTIC checkpoint and config paths:
+
+```bash
+bash main/prepare_aws.sh normal_01
+```
+
+If the MoGe test fails with Triton's `KeyError: 'ier_type'`, run
+`bash main/prepare_aws.sh --install normal_01`. This installs the CUDA 12.8
+PyTorch 2.10.0 and torchvision 0.25.0 wheels in the MoGe environment. PyTorch's
+wheel selects the corresponding Triton dependency. The script checks the
+existing model environments and creates the HaPTIC release symlink only when
+the checkpoint and config are both present in the nested AWS download.
+The single-frame depth test uses a temporary directory.
+
 The six object prompts are already committed. Use a different `--video` value
 for each sequence, or omit it to process all six. On the current AWS machine,
 keep the converted `mano_models/MANO_RIGHT.pkl` already used by the successful
