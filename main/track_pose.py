@@ -96,8 +96,17 @@ def track(work, anchor, settings):
             if bad >= settings['retry_frames']:
                 alternative = est.register(K=K,rgb=rgb,depth=d,ob_mask=mask)
                 vis2,score2 = quality(alternative,vertices,faces,renderer,mask,hand,d,diameter)
-                if vis2 >= settings['min_visibility'] and score2 > score and score2 >= settings['min_score']:
+                delta_rotation = poses[last, :3, :3].T @ alternative[:3, :3]
+                turn = np.degrees(Rotation.from_matrix(delta_rotation).magnitude())
+                max_turn = settings.get('reregister_degrees_per_frame', 25.0) * abs(i - last)
+                large_turn = turn > max_turn
+                margin = settings.get('reregister_large_turn_margin', 0.10) if large_turn else 0.0
+                if (vis2 >= settings['min_visibility'] and score2 >= settings['min_score']
+                        and score2 > score + margin):
                     candidate,accepted,label = alternative,True,'reregister'
+                elif large_turn and score2 >= settings['min_score'] and score2 > score:
+                    print(f'Frame {i}: rejected re-registration from {last}: '
+                          f'{turn:.1f} degrees, score gain {score2 - score:.3f}', flush=True)
                 bad = 0
             if accepted:
                 poses[i],source[i] = candidate,label
