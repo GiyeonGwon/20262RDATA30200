@@ -144,7 +144,13 @@ class Fit:
                         trial[:,f,joint] = sign*angle
                         mask,gap,pen,_ = assess(trial,roi)
                         gain = base_mask-mask + self.cfg["contact_weight"]*(base_gap-gap)
-                        accept = active & (mask<base_mask)&(gap<base_gap)&(pen<=base_pen+1e-10)&(gain>best)
+                        accept = (
+                            active
+                            & (mask <= base_mask + self.cfg["finger_mask_tolerance"])
+                            & (gap < base_gap)
+                            & (pen <= base_pen + 1e-10)
+                            & (gain > best)
+                        )
                         chosen[accept] = 0
                         initial[accept] = 0
                         chosen[accept,joint] = 1
@@ -152,6 +158,10 @@ class Fit:
                         best = torch.where(accept,gain,best)
                 self.selected[ids,f] = chosen
                 self.delta[ids,f] = initial
+
+        candidates = self.candidates.sum().item()
+        selected = self.selected.any(dim=-1).sum().item()
+        print(f"Finger-frame pairs: candidates={candidates}, selected={selected}", flush=True)
 
     def objective(self, stage, ids):
         c = self.cfg
