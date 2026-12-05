@@ -101,12 +101,25 @@ def track(work, anchor, settings):
                 max_turn = settings.get('reregister_degrees_per_frame', 25.0) * abs(i - last)
                 large_turn = turn > max_turn
                 margin = settings.get('reregister_large_turn_margin', 0.10) if large_turn else 0.0
-                if (vis2 >= settings['min_visibility'] and score2 >= settings['min_score']
-                        and score2 > score + margin):
+                min_visibility = settings['min_visibility']
+                min_score = settings['min_score']
+                required_score = score + margin
+                accept_registration = (
+                    vis2 >= min_visibility and score2 >= min_score and score2 > required_score
+                )
+                decision = 'accepted' if accept_registration else 'rejected'
+                print(
+                    f'Re-registration frame={i} last={last} direction={direction:+d} '
+                    f'decision={decision} turn={turn:.1f}deg turn_limit={max_turn:.1f}deg '
+                    f'track_visibility={visibility:.4f} register_visibility={vis2:.4f} '
+                    f'min_visibility={min_visibility:.4f} track_score={score:.4f} '
+                    f'register_score={score2:.4f} min_score={min_score:.4f} '
+                    f'score_gain={score2 - score:.4f} margin={margin:.4f} '
+                    f'required_score_exclusive={required_score:.4f}',
+                    flush=True,
+                )
+                if accept_registration:
                     candidate,accepted,label = alternative,True,'reregister'
-                elif large_turn and score2 >= settings['min_score'] and score2 > score:
-                    print(f'Frame {i}: rejected re-registration from {last}: '
-                          f'{turn:.1f} degrees, score gain {score2 - score:.3f}', flush=True)
                 bad = 0
             if accepted:
                 poses[i],source[i] = candidate,label
