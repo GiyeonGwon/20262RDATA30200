@@ -10,6 +10,8 @@ import trimesh
 from scipy.spatial.transform import Rotation, Slerp
 
 from geometry import Renderer
+from depth_calibration import depth_folder
+from registration import register, source_counts
 
 
 def quality(pose, vertices, faces, renderer, mask, hand, depth, diameter):
@@ -40,7 +42,7 @@ def track(work, anchor, settings):
     paths = sorted((work/'all_frames').glob('*.png'))
     def inputs(i):
         rgb = cv2.cvtColor(cv2.imread(str(paths[i])), cv2.COLOR_BGR2RGB)
-        d = np.load(work/'depth'/f'{i:06}.npy').astype('float32')
+        d = np.load(depth_folder(work)/f'{i:06}.npy').astype('float32')
         d[~np.isfinite(d) | (d < 0)] = 0
         folder = work/'video_segmentation/masks'/f'frame_{i:06}_masks'
         masks = [cv2.imread(str(folder/name), 0) > 0 for name in ('object.png','right_hand_0.png')]
@@ -56,6 +58,7 @@ def track(work, anchor, settings):
     scale = float(span / np.linalg.norm(mesh.extents))
     if not np.isfinite(scale) or scale <= 0:
         raise ValueError('Invalid anchor scale')
+    base_mesh = mesh.copy()
     mesh.apply_scale(scale)
     diameter = np.linalg.norm(mesh.extents)
     renderer = Renderer(SimpleNamespace(K=K, shape=d.shape), torch.device('cuda'))
@@ -65,9 +68,38 @@ def track(work, anchor, settings):
                          mesh=mesh, debug=0, debug_dir=str(work/'fp_debug'), glctx=renderer.ctx)
     poses = np.tile(np.eye(4), (len(paths),1,1))
     source = np.full(len(paths),'hold',dtype='U12')
-    poses[anchor] = est.register(K=K,rgb=rgb,depth=d,ob_mask=mask)
-    if est.pose_last is None or quality(poses[anchor],vertices,faces,renderer,mask,hand,d,diameter)[1] <= 0:
-        raise ValueError('FoundationPose anchor registration failed')
+    factors = settings.get("scale_factors", [1.0])
+    best = None
+    top_k = settings.get("registration_top_k", 8)
+    base_scale = scale
+    for factor in factors:
+        trial_scale = base_scale * factor
+        trial_mesh = base_mesh.copy().apply_scale(trial_scale)
+        est.reset_object(trial_mesh.vertices, trial_mesh.vertex_normals, mesh=trial_mesh)
+        trial_vertices = torch.as_tensor(trial_mesh.vertices.copy(), device='cuda', dtype=torch.float32)
+        trial_diameter = np.linalg.norm(trial_mesh.extents)
+        pose, visibility, score = register(
+            est, K, rgb, d, mask,
+            lambda p: quality(p, trial_vertices, faces, renderer, mask, hand, d, trial_diameter),
+            top_k)
+        print(f"Anchor scale {trial_scale:.5g}, visibility {visibility:.3f}, score {score:.3f}", flush=True)
+        if best is None or score > best[0]:
+            best = (score, visibility, trial_scale, trial_mesh, trial_vertices, trial_diameter, pose)
+    score, visibility, scale, mesh, vertices, diameter, poses[anchor] = best
+    if score <= 0:
+        raise ValueError('FoundationPose anchor registration failed for all candidate scales')
+    if score < settings['min_score'] or visibility < settings['min_visibility']:
+        print(f"Warning: weak anchor, score {score:.3f}, visibility {visibility:.3f}", flush=True)
+    est.reset_object(mesh.vertices, mesh.vertex_normals, mesh=mesh)
+    print(f"Selected anchor scale {scale:.5g}", flush=True)
+    alpha, _ = renderer((vertices @ torch.as_tensor(poses[anchor,:3,:3].T.copy(), device='cuda', dtype=vertices.dtype)
+                         + torch.as_tensor(poses[anchor,:3,3].copy(), device='cuda', dtype=vertices.dtype))[None], faces)
+    panel = rgb.copy()
+    silhouette = (alpha[0].cpu().numpy() > .5).astype('uint8')
+    for binary, color in ((mask.astype('uint8'), (50, 240, 50)), (silhouette, (255, 80, 60))):
+        contours, _ = cv2.findContours(binary, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        cv2.drawContours(panel, contours, -1, color, 2)
+    cv2.imwrite(str(work/'anchor_overlay.jpg'), cv2.cvtColor(panel, cv2.COLOR_RGB2BGR))
     source[anchor] = 'register'
     center_inv = torch.linalg.inv(est.get_tf_to_centered_mesh())
     hands = np.load(work/'hand.npz')
@@ -94,8 +126,9 @@ def track(work, anchor, settings):
             label = 'track'
             bad = bad+1 if observable and not accepted else 0
             if bad >= settings['retry_frames']:
-                alternative = est.register(K=K,rgb=rgb,depth=d,ob_mask=mask)
-                vis2,score2 = quality(alternative,vertices,faces,renderer,mask,hand,d,diameter)
+                alternative,vis2,score2 = register(
+                    est, K, rgb, d, mask,
+                    lambda p: quality(p,vertices,faces,renderer,mask,hand,d,diameter), top_k)
                 delta_rotation = poses[last, :3, :3].T @ alternative[:3, :3]
                 turn = np.degrees(Rotation.from_matrix(delta_rotation).magnitude())
                 max_turn = settings.get('reregister_degrees_per_frame', 25.0) * abs(i - last)
@@ -147,6 +180,7 @@ def track(work, anchor, settings):
                 poses[i] = poses[last]
     if not np.isfinite(poses).all():
         raise ValueError('Nonfinite object pose')
+    print('FoundationPose sources', source_counts(source), flush=True)
     np.savez(work/'foundationpose.npz', poses=poses, scale=scale, source=source)
 
 

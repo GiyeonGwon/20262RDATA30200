@@ -102,6 +102,9 @@ def reuse_preprocessing(old, work, frames, anchor):
             raise ValueError(f"Cache conflict: {dest}")
         if not dest.exists():
             dest.symlink_to(old/name)
+    tracks = old / "tapir_v1.npy"
+    if tracks.is_file() and not (work / tracks.name).exists():
+        (work / tracks.name).symlink_to(tracks)
     for label in labels:
         (work/(label+".done")).touch()
     print(f"Reusing preprocessing from {old}", flush=True)
@@ -173,6 +176,9 @@ def run_stages(name, frames, work, prompt, config):
         shutil.copytree(isolated / "object", ref_masks / "object", dirs_exist_ok=True)
         shutil.copy2(isolated / "layout.json", ref_masks / "layout.json")
     stage("mesh", reconstruct_anchor)
+    if config.get("align_background_depth"):
+        from depth_calibration import calibrate
+        stage("depth_alignment", lambda: calibrate(work, anchor, len(frames)))
     stage("foundationpose", lambda: model("foundationpose", SUB/"FoundationPose",
           MAIN/"track_pose.py", work, anchor, json.dumps(config["tracking"])))
     refine_cached(name, work, anchor, config)
@@ -184,7 +190,7 @@ def refine_cached(name, work, anchor, config):
     from refine import solve
 
     mesh = work / f"video_segmentation/masks/frame_{anchor:06d}_masks/object/object.obj"
-    print(f"[{name}] Refinement with fixed HaPTIC hand translation", flush=True)
+    print(f"[{name}] Refining hand and object poses", flush=True)
     solve(ROOT, name, work, mesh, anchor, config)
 
 

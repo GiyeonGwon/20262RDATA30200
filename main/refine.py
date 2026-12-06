@@ -46,6 +46,7 @@ class Fit:
         neutral = self.model(betas=shape,global_orient=self.pose0[:,0],
                              hand_pose=self.pose0[:,1:].reshape(count,45)).vertices
         self.ht0 = self.tensor(init["centroid"])-neutral.mean(1)
+        self.hand_scale = torch.zeros((), device=self.device)
         self.dz = torch.zeros_like(self.ht0[:, :1])
         self.depth_gate = torch.zeros_like(self.dz)
         self.axes = self.flexion_axes()
@@ -71,7 +72,7 @@ class Fit:
 
     def hand_shift(self):
         ray = self.ht0 / self.ht0[:, 2:].clamp_min(1e-4)
-        return self.ht + ray * self.depth_gate * self.dz
+        return self.ht + self.ht0 * self.hand_scale + ray * self.depth_gate * self.dz
 
     def state(self, ids, extra=None):
         scale = self.logscale.exp()*self.s0
@@ -206,6 +207,9 @@ class Fit:
         if stage in ("translation","joint"):
             motions.append(self.ht0+self.hand_shift())
         if stage == "joint":
+            scale_limit = c.get("hand_scale_limit", 0)
+            if scale_limit > 0:
+                loss = loss + c["hand_scale_prior"] * (self.hand_scale / scale_limit).square() * len(ids)
             limit = c.get("hand_depth_limit", 0)
             if limit > 0:
                 depth_delta = self.depth_gate * self.dz / limit
@@ -215,7 +219,8 @@ class Fit:
         if stage == "finger":
             motions.append(self.delta*self.selected)
         for value in motions:
-            loss = loss + c["time_weight"]*(value[curr]-value[prev]).square().sum()
+            norm = c.get("translation_smooth_unit", 1.0) if value.ndim == 2 and value.shape[-1] == 3 and stage != "finger" else 1.0
+            loss = loss + c["time_weight"]*((value[curr]-value[prev])/norm).square().sum()
         return loss/self.count
 
     def fit(self, *, freeze_hand_translation=False, tracking=None):
@@ -233,6 +238,8 @@ class Fit:
                     self.find_candidates()
                     self.depth_gate = self.candidates.any(1, keepdim=True).float()
                     params.append(self.dz)
+                if self.cfg.get("hand_scale_limit", 0) > 0:
+                    params.append(self.hand_scale)
             if stage in ("joint","finger"):
                 self.find_candidates()
             if stage == "finger":
@@ -242,7 +249,7 @@ class Fit:
                     continue
             for p in params:
                 p.requires_grad_(True)
-            optimizer = torch.optim.Adam(params,lr=self.cfg["lr"])
+            optimizer = torch.optim.Adam(params, lr=self.cfg.get("lr_stage", {}).get(stage, self.cfg["lr"]))
             for step in range(self.cfg["steps"][stage]):
                 optimizer.zero_grad()
                 total = 0.
@@ -253,9 +260,13 @@ class Fit:
                 if not math.isfinite(total) or any(p.grad is None or not p.grad.isfinite().all() for p in params):
                     raise FloatingPointError(f"{stage} step {step}: invalid loss or gradient")
                 optimizer.step()
-                if stage == "joint" and self.dz.requires_grad:
+                if stage == "joint":
                     with torch.no_grad():
-                        self.dz.clamp_(-limit, limit)
+                        if self.dz.requires_grad:
+                            self.dz.clamp_(-limit, limit)
+                        if self.hand_scale.requires_grad:
+                            cap = self.cfg["hand_scale_limit"]
+                            self.hand_scale.clamp_(-cap, cap)
                 if step % 10 == 0:
                     print(stage,step,total,flush=True)
             for p in params:
@@ -304,35 +315,44 @@ def solve(root,name,work,mesh_path,anchor,cfg):
     count = len(list((root/"data"/name/"frames").glob("*.jpg")))
     fit = Fit(root,work,mesh,anchor,count,cfg)
     fit.fit(freeze_hand_translation=True, tracking=(work, mesh))
+    print(f"Final object scale multiplier {fit.logscale.exp().item():.3f}, hand translation scale {1 + fit.hand_scale.item():.3f}", flush=True)
     write_results(root,name,fit,mesh,work)
 
 
 @torch.no_grad()
 def choose_rotations(fit, R, t, scale):
-    # Test neighboring orientations at abrupt changes, keeping the frame's translation.
+    # Test local rotation and translation repairs, then score them against observations.
     steps = (R[1:] - R[:-1]).square().sum((1, 2))
     jumps = torch.where(steps > 8 * math.sin(math.radians(20)/2)**2)[0]
-    for frame in torch.unique(torch.cat((jumps, jumps+1))).tolist():
+    median_t = torch.stack((t[:-2], t[1:-1], t[2:])).median(dim=0).values
+    shifts = torch.where(torch.linalg.vector_norm(median_t-t[1:-1], dim=-1) > 0.015)[0]+1
+    for frame in torch.unique(torch.cat((jumps, jumps+1, shifts))).tolist():
         if frame == 0 or frame == fit.count - 1:
             continue
         ids = torch.tensor([frame], device=fit.device)
         masks = fit.obs.masks[frame:frame+1].to(fit.device)
         depth = fit.obs.depth[frame:frame+1].to(fit.device)
+        prev, current, following = R[frame-1], R[frame], R[frame+1]
+        midpoint = prev @ axis_angle_to_matrix(matrix_to_axis_angle(prev.T @ following) * 0.5)
+        translation = t[frame]
+        proposals = [(r, translation) for r in (current, prev, following, midpoint)]
+        proposals += [(r, median_t[frame-1]) for r in (current, midpoint)]
         scores = []
-        for index in (frame, frame-1, frame+1):
-            rot = R[index:index+1]
-            trans = t[frame:frame+1]
+        for rotation, offset in proposals:
+            rot, trans = rotation[None], offset[None]
             obj = (scale * fit.vertices) @ rot.transpose(-1,-2) + trans[:,None]
             alpha, z = fit.render(obj, fit.ofaces)
             lm, ld = observed_loss(alpha, z, masks[:,0], masks[:,1], depth)
             smooth = (rot - R[[frame-1,frame+1]]).square().sum()
+            smooth += ((trans-t[[frame-1,frame+1]]) / fit.cfg.get("translation_smooth_unit", 1.0)).square().sum()
             scores.append(fit.cfg["mask_weight"]*lm.sum() + fit.cfg["depth_weight"]*ld.sum()
                           + fit.cfg["tapir_weight"]*fit.tracks.loss(ids,rot,trans,scale)
                           + fit.cfg["time_weight"]*smooth)
         best = int(torch.stack(scores).argmin())
         if best:
-            chosen = R[frame-1 if best == 1 else frame+1]
-            fit.orot[frame].copy_(matrix_to_axis_angle(chosen @ fit.R0[frame].T))
+            rotation, translation = proposals[best]
+            fit.orot[frame].copy_(matrix_to_axis_angle(rotation @ fit.R0[frame].T))
+            fit.ot[frame].copy_(translation - fit.t0[frame])
 
 
 def refine_tracks(fit, work, mesh):

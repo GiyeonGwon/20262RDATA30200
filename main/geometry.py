@@ -64,6 +64,9 @@ class DistanceField:
         return (dist + (canonical-clipped).norm(dim=-1))*scale
 
 
+from depth_calibration import depth_folder
+
+
 class Observations:
     def __init__(self, work, count, width):
         import cv2
@@ -73,7 +76,7 @@ class Observations:
             src = work/f"video_segmentation/masks/frame_{i:06d}_masks"
             pair = [cv2.imread(str(src/(label+".png")), cv2.IMREAD_GRAYSCALE)
                     for label in ("object","right_hand_0")]
-            depth = np.load(work/f"depth/{i:06d}.npy")
+            depth = np.load(depth_folder(work)/f"{i:06d}.npy")
             if any(m is None or m.shape != depth.shape for m in pair):
                 raise ValueError(f"RGB/mask/depth mismatch at {i}")
             h,w = depth.shape

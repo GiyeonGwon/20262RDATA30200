@@ -35,18 +35,24 @@ for v in easy_01 easy_02 normal_01 normal_02 hard_01 hard_02; do
   done
   echo "===== $v $cache ====="
   args=(run --video "$v")
-  if [[ -n "$cache" ]]; then args+=(--refine-cache "$cache"); fi
+  if [[ -n "$cache" ]]; then args+=(--reuse-preprocessing "$cache"); fi
   conda run --no-capture-output -n foundationpose python -u main/run.py "${args[@]}" 2>&1 | tee "$v.log"
   test -s "results/$v.json"
   test -s "results/$v.glb"
   touch "$v.done"
 done
-cd results
-python3 -m zipfile -c ../results.zip "${files[@]}"
-python3 -m zipfile -t ../results.zip
+(
+  cd results
+  python3 -m zipfile -c ../results.zip "${files[@]}"
+  python3 -m zipfile -t ../results.zip
+)
+shopt -s nullglob
+diagnostics=(*.log work/*/*/anchor_overlay.jpg)
+python3 -m zipfile -c diagnostics.zip "${diagnostics[@]}"
 AWS
 dest=$(mktemp -d "$HOME/Downloads/DATA302-joint-XXXXXX")
 scp -i "$key" "$server:$remote/results.zip" "$dest/results.zip"
+scp -i "$key" "$server:$remote/diagnostics.zip" "$dest/diagnostics.zip"
 unzip -tq "$dest/results.zip"
 echo "$dest/results.zip"
 open -R "$dest/results.zip"
