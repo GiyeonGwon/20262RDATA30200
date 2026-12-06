@@ -179,6 +179,8 @@ def run_stages(name, frames, work, prompt, config):
 
 
 def refine_cached(name, work, anchor, config):
+    if config.get("tapir_weight", 0) and not (work / "tapir_v1.npy").exists():
+        model("tapnet", ROOT, MAIN / "tap_tracks.py", work.resolve())
     from refine import solve
 
     mesh = work / f"video_segmentation/masks/frame_{anchor:06d}_masks/object/object.obj"

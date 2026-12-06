@@ -19,6 +19,7 @@ TIPS = [317, 444, 673, 556, 745]
 
 class Fit:
     def __init__(self, root, work, mesh, anchor, count, cfg):
+        self.tracks = None
         self.cfg, self.count = cfg, count
         self.device = torch.device("cuda:0")
         self.obs = Observations(work,count,cfg["render_width"])
@@ -170,6 +171,8 @@ class Fit:
         depth = self.obs.depth[ids.cpu()].to(self.device)
         loss = self.tensor(0.)
         if stage in ("object","joint"):
+            if self.tracks is not None:
+                loss = loss + c["tapir_weight"] * self.tracks.loss(ids, ro, to, sc)
             a,z = self.render(obj,self.ofaces)
             lm,ld = observed_loss(a,z,masks[:,0],masks[:,1],depth)
             loss = loss + c["mask_weight"]*lm.sum()+c["depth_weight"]*ld.sum()
@@ -280,4 +283,33 @@ def solve(root,name,work,mesh_path,anchor,cfg):
     count = len(list((root/"data"/name/"frames").glob("*.jpg")))
     fit = Fit(root,work,mesh,anchor,count,cfg)
     fit.fit(freeze_hand_translation=True)
+    if cfg.get("tapir_weight", 0):
+        from track_loss import TrackLoss
+        with torch.no_grad():
+            ids = torch.arange(count, device=fit.device)
+            R = axis_angle_to_matrix(fit.orot) @ fit.R0
+            t = fit.t0 + fit.ot
+            scale = fit.logscale.exp() * fit.s0
+            poses = torch.cat((R, t.unsqueeze(-1)), dim=2)
+            fit.tracks = TrackLoss(work, mesh, poses.cpu().numpy(), float(scale), fit.device)
+            before = fit.tracks.errors(ids, R, t, scale, True)[1]
+            saved = (fit.orot.clone(), fit.ot.clone())
+        optimizer = torch.optim.Adam([fit.orot, fit.ot], lr=0.0005)
+        fit.orot.requires_grad_(True)
+        fit.ot.requires_grad_(True)
+        for step in range(cfg["tapir_steps"]):
+            optimizer.zero_grad()
+            for batch in fit.chunks():
+                fit.objective("object", batch).backward()
+            if any(not p.grad.isfinite().all() for p in (fit.orot, fit.ot)):
+                raise FloatingPointError("Invalid TAPIR gradient")
+            optimizer.step()
+        with torch.no_grad():
+            R = axis_angle_to_matrix(fit.orot) @ fit.R0
+            after = fit.tracks.errors(ids, R, fit.t0 + fit.ot, scale, True)[1]
+            accepted = bool(before.numel() and after.isfinite().all() and after.median() < before.median())
+            print(f"TAPIR held-out median px {before.median():.3f} -> {after.median():.3f}, accepted={accepted}")
+            if not accepted:
+                fit.orot.copy_(saved[0])
+                fit.ot.copy_(saved[1])
     write_results(root,name,fit,mesh,work)
