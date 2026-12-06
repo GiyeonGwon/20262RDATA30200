@@ -1,5 +1,6 @@
 {
   "tracking": {"min_visibility": 0.35, "min_score": 0.25, "retry_frames": 2, "max_gap": 12},
+  "hand_depth_limit": 0.03, "hand_depth_prior": 0.04, "hand_depth_smooth": 0.2,
   "tapir_weight": 0.1, "tapir_steps": 30,
   "seed": 0, "render_width": 192, "batch": 8, "sdf_resolution": 64,
   "steps": {"object": 60, "translation": 40, "joint": 50, "finger": 25},

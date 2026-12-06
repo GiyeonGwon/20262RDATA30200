@@ -46,6 +46,8 @@ class Fit:
         neutral = self.model(betas=shape,global_orient=self.pose0[:,0],
                              hand_pose=self.pose0[:,1:].reshape(count,45)).vertices
         self.ht0 = self.tensor(init["centroid"])-neutral.mean(1)
+        self.dz = torch.zeros_like(self.ht0[:, :1])
+        self.depth_gate = torch.zeros_like(self.dz)
         self.axes = self.flexion_axes()
         self.logscale = self.tensor(0.)
         self.orot, self.ot = torch.zeros_like(self.t0), torch.zeros_like(self.t0)
@@ -67,12 +69,16 @@ class Fit:
         distal = torch.cat([chain[:,1:],rest.vertices[0,TIPS,None,:]],dim=1)
         return fn.normalize(torch.linalg.cross(distal-chain,normal.expand_as(chain)),dim=-1)
 
+    def hand_shift(self):
+        ray = self.ht0 / self.ht0[:, 2:].clamp_min(1e-4)
+        return self.ht + ray * self.depth_gate * self.dz
+
     def state(self, ids, extra=None):
         scale = self.logscale.exp()*self.s0
         ro = axis_angle_to_matrix(self.orot[ids]) @ self.R0[ids]
         to = self.t0[ids]+self.ot[ids]
         rh = axis_angle_to_matrix(self.hrot[ids]) @ self.hr0[ids]
-        th = self.ht0[ids]+self.ht[ids]
+        th = self.ht0[ids]+self.hand_shift()[ids]
         correction = self.delta[ids]*self.selected[ids]
         if extra is not None:
             correction = correction + extra
@@ -198,8 +204,13 @@ class Fit:
         if stage in ("object","joint"):
             motions += [self.t0+self.ot, axis_angle_to_matrix(self.orot) @ self.R0]
         if stage in ("translation","joint"):
-            motions.append(self.ht0+self.ht)
+            motions.append(self.ht0+self.hand_shift())
         if stage == "joint":
+            limit = c.get("hand_depth_limit", 0)
+            if limit > 0:
+                depth_delta = self.depth_gate * self.dz / limit
+                loss = loss + c["hand_depth_prior"] * depth_delta[ids].square().sum()
+                loss = loss + c["hand_depth_smooth"] * (depth_delta[curr]-depth_delta[prev]).square().sum()
             motions.append(axis_angle_to_matrix(self.hrot) @ self.hr0)
         if stage == "finger":
             motions.append(self.delta*self.selected)
@@ -207,7 +218,7 @@ class Fit:
             loss = loss + c["time_weight"]*(value[curr]-value[prev]).square().sum()
         return loss/self.count
 
-    def fit(self, *, freeze_hand_translation=False):
+    def fit(self, *, freeze_hand_translation=False, tracking=None):
         stages = {"object":[self.logscale,self.orot,self.ot],
                   "translation":[self.ht], "joint":[self.hrot,self.ht,self.orot,self.ot],
                   "finger":[self.delta]}
@@ -215,6 +226,13 @@ class Fit:
             del stages['translation']
             stages['joint'] = [self.hrot, self.orot, self.ot]
         for stage,params in stages.items():
+            if stage == "joint" and tracking is not None:
+                refine_tracks(self, *tracking)
+                limit = self.cfg.get("hand_depth_limit", 0)
+                if limit > 0:
+                    self.find_candidates()
+                    self.depth_gate = self.candidates.any(1, keepdim=True).float()
+                    params.append(self.dz)
             if stage in ("joint","finger"):
                 self.find_candidates()
             if stage == "finger":
@@ -235,6 +253,9 @@ class Fit:
                 if not math.isfinite(total) or any(p.grad is None or not p.grad.isfinite().all() for p in params):
                     raise FloatingPointError(f"{stage} step {step}: invalid loss or gradient")
                 optimizer.step()
+                if stage == "joint" and self.dz.requires_grad:
+                    with torch.no_grad():
+                        self.dz.clamp_(-limit, limit)
                 if step % 10 == 0:
                     print(stage,step,total,flush=True)
             for p in params:
@@ -282,39 +303,76 @@ def solve(root,name,work,mesh_path,anchor,cfg):
     mesh = prepare_mesh(mesh_path)
     count = len(list((root/"data"/name/"frames").glob("*.jpg")))
     fit = Fit(root,work,mesh,anchor,count,cfg)
-    fit.fit(freeze_hand_translation=True)
-    if cfg.get("tapir_weight", 0):
-        from track_loss import InsufficientTrackMatches, TrackLoss
-        with torch.no_grad():
-            ids = torch.arange(count, device=fit.device)
-            R = axis_angle_to_matrix(fit.orot) @ fit.R0
-            t = fit.t0 + fit.ot
-            scale = fit.logscale.exp() * fit.s0
-            poses = torch.cat((R, t.unsqueeze(-1)), dim=2)
-            try:
-                fit.tracks = TrackLoss(work, mesh, poses.cpu().numpy(), float(scale), fit.device)
-            except InsufficientTrackMatches as exc:
-                print(f"TAPIR held-out skipped, accepted=False ({exc})", flush=True)
-                write_results(root, name, fit, mesh, work)
-                return
-            before = fit.tracks.errors(ids, R, t, scale, True)[1]
-            saved = (fit.orot.clone(), fit.ot.clone())
-        optimizer = torch.optim.Adam([fit.orot, fit.ot], lr=0.0005)
-        fit.orot.requires_grad_(True)
-        fit.ot.requires_grad_(True)
-        for step in range(cfg["tapir_steps"]):
-            optimizer.zero_grad()
-            for batch in fit.chunks():
-                fit.objective("object", batch).backward()
-            if any(not p.grad.isfinite().all() for p in (fit.orot, fit.ot)):
-                raise FloatingPointError("Invalid TAPIR gradient")
-            optimizer.step()
-        with torch.no_grad():
-            R = axis_angle_to_matrix(fit.orot) @ fit.R0
-            after = fit.tracks.errors(ids, R, fit.t0 + fit.ot, scale, True)[1]
-            accepted = bool(before.numel() and after.isfinite().all() and after.median() < before.median())
-            print(f"TAPIR held-out median px {before.median():.3f} -> {after.median():.3f}, accepted={accepted}")
-            if not accepted:
-                fit.orot.copy_(saved[0])
-                fit.ot.copy_(saved[1])
+    fit.fit(freeze_hand_translation=True, tracking=(work, mesh))
     write_results(root,name,fit,mesh,work)
+
+
+@torch.no_grad()
+def choose_rotations(fit, R, t, scale):
+    # Test neighboring orientations at abrupt changes, keeping the frame's translation.
+    steps = (R[1:] - R[:-1]).square().sum((1, 2))
+    jumps = torch.where(steps > 8 * math.sin(math.radians(20)/2)**2)[0]
+    for frame in torch.unique(torch.cat((jumps, jumps+1))).tolist():
+        if frame == 0 or frame == fit.count - 1:
+            continue
+        ids = torch.tensor([frame], device=fit.device)
+        masks = fit.obs.masks[frame:frame+1].to(fit.device)
+        depth = fit.obs.depth[frame:frame+1].to(fit.device)
+        scores = []
+        for index in (frame, frame-1, frame+1):
+            rot = R[index:index+1]
+            trans = t[frame:frame+1]
+            obj = (scale * fit.vertices) @ rot.transpose(-1,-2) + trans[:,None]
+            alpha, z = fit.render(obj, fit.ofaces)
+            lm, ld = observed_loss(alpha, z, masks[:,0], masks[:,1], depth)
+            smooth = (rot - R[[frame-1,frame+1]]).square().sum()
+            scores.append(fit.cfg["mask_weight"]*lm.sum() + fit.cfg["depth_weight"]*ld.sum()
+                          + fit.cfg["tapir_weight"]*fit.tracks.loss(ids,rot,trans,scale)
+                          + fit.cfg["time_weight"]*smooth)
+        best = int(torch.stack(scores).argmin())
+        if best:
+            chosen = R[frame-1 if best == 1 else frame+1]
+            fit.orot[frame].copy_(matrix_to_axis_angle(chosen @ fit.R0[frame].T))
+
+
+def refine_tracks(fit, work, mesh):
+    cfg, count = fit.cfg, fit.count
+    if not cfg.get("tapir_weight", 0):
+        return
+    from track_loss import InsufficientTrackMatches, TrackLoss
+    with torch.no_grad():
+        ids = torch.arange(count, device=fit.device)
+        R = axis_angle_to_matrix(fit.orot) @ fit.R0
+        t = fit.t0 + fit.ot
+        scale = fit.logscale.exp() * fit.s0
+        poses = torch.cat((R, t.unsqueeze(-1)), dim=2)
+        try:
+            fit.tracks = TrackLoss(work, mesh, poses.cpu().numpy(), float(scale), fit.device)
+        except InsufficientTrackMatches as exc:
+            print(f"TAPIR held-out skipped, accepted=False ({exc})", flush=True)
+            return
+        before = fit.tracks.errors(ids, R, t, scale, True)[1]
+        saved = (fit.orot.clone(), fit.ot.clone())
+    choose_rotations(fit, R, t, scale)
+    optimizer = torch.optim.Adam([fit.orot, fit.ot], lr=0.0005)
+    fit.orot.requires_grad_(True)
+    fit.ot.requires_grad_(True)
+    for step in range(cfg["tapir_steps"]):
+        optimizer.zero_grad()
+        for batch in fit.chunks():
+            fit.objective("object", batch).backward()
+        if any(not p.grad.isfinite().all() for p in (fit.orot, fit.ot)):
+            raise FloatingPointError("Invalid TAPIR gradient")
+        optimizer.step()
+    with torch.no_grad():
+        R = axis_angle_to_matrix(fit.orot) @ fit.R0
+        after = fit.tracks.errors(ids, R, fit.t0 + fit.ot, scale, True)[1]
+        accepted = bool(before.numel() and after.isfinite().all() and after.median() < before.median())
+        print(f"TAPIR held-out median px {before.median():.3f} -> {after.median():.3f}, accepted={accepted}")
+        if not accepted:
+            fit.orot.copy_(saved[0])
+            fit.ot.copy_(saved[1])
+    fit.orot.requires_grad_(False)
+    fit.ot.requires_grad_(False)
+    if not accepted:
+        fit.tracks = None
