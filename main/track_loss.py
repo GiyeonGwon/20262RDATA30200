@@ -3,6 +3,10 @@ import numpy as np
 import torch
 
 
+class InsufficientTrackMatches(ValueError):
+    """The clip lacks mesh correspondences for fitting and validation."""
+
+
 class TrackLoss:
     def __init__(self, work, mesh, poses, scale, device):
         rows = np.load(work / "tapir_v1.npy")
@@ -17,13 +21,15 @@ class TrackLoss:
             origin = -R.T @ t / scale
             xyz, idx, _ = mesh.ray.intersects_location(
                 np.tile(origin, (len(uv), 1)), rays, multiple_hits=False)
+            if not len(idx):
+                continue
             surface = np.full((len(uv), 3), np.nan)
             surface[idx] = xyz
             samples.append(np.column_stack((group[:, 1], surface[inverse.reshape(-1)], group[:, 4:])))
-        data = np.concatenate(samples)
+        data = np.concatenate(samples) if samples else np.empty((0, 8))
         data = data[np.isfinite(data).all(1)]
-        if not len(data):
-            raise ValueError("No TAPIR rays hit the initial mesh")
+        if not np.any(data[:, 7] == 0) or not np.any(data[:, 7] == 1):
+            raise InsufficientTrackMatches("TAPIR needs mesh matches for fitting and validation")
         self.data = torch.as_tensor(data, dtype=torch.float32, device=device)
 
     def errors(self, ids, R, t, scale, validation):

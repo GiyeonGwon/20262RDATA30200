@@ -284,14 +284,19 @@ def solve(root,name,work,mesh_path,anchor,cfg):
     fit = Fit(root,work,mesh,anchor,count,cfg)
     fit.fit(freeze_hand_translation=True)
     if cfg.get("tapir_weight", 0):
-        from track_loss import TrackLoss
+        from track_loss import InsufficientTrackMatches, TrackLoss
         with torch.no_grad():
             ids = torch.arange(count, device=fit.device)
             R = axis_angle_to_matrix(fit.orot) @ fit.R0
             t = fit.t0 + fit.ot
             scale = fit.logscale.exp() * fit.s0
             poses = torch.cat((R, t.unsqueeze(-1)), dim=2)
-            fit.tracks = TrackLoss(work, mesh, poses.cpu().numpy(), float(scale), fit.device)
+            try:
+                fit.tracks = TrackLoss(work, mesh, poses.cpu().numpy(), float(scale), fit.device)
+            except InsufficientTrackMatches as exc:
+                print(f"TAPIR held-out skipped, accepted=False ({exc})", flush=True)
+                write_results(root, name, fit, mesh, work)
+                return
             before = fit.tracks.errors(ids, R, t, scale, True)[1]
             saved = (fit.orot.clone(), fit.ot.clone())
         optimizer = torch.optim.Adam([fit.orot, fit.ot], lr=0.0005)
