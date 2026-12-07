@@ -8,7 +8,11 @@ import torch.nn.functional as fn
 
 def prepare_mesh(path):
     import trimesh
-    mesh = trimesh.load(path, force="mesh", process=True)
+    loaded = trimesh.load(path, force="mesh", process=False)
+    # Weld by position only. Texture seams duplicate vertices, which would make
+    # split() treat each UV chart as a separate part and keep just one face.
+    mesh = trimesh.Trimesh(loaded.vertices, loaded.faces, process=False)
+    mesh.merge_vertices()
     mesh = max(mesh.split(only_watertight=False), key=lambda m: m.area)
     mesh.remove_unreferenced_vertices()
     mesh.fix_normals()
