@@ -1,12 +1,9 @@
 # main/
 
-Your pipeline. Requirements:
-
-* **One entry point** that runs every video in `data/` and writes `results/<video_id>.json` and
-  `results/<video_id>.glb` [TBD: required name, e.g. `python main/run.py --config main/config.yaml`].
-* **One configuration** for all videos: no per-video code paths or hand-tuned parameters.
-* Reproducible: the TAs re-run it on a sample of submissions with only `data/`, `mano_models/` and
-  public model weights. Fix random seeds where you can.
+HOI reconstruction pipeline for DATA302. One entry point (`main/run.py`) and one
+configuration (`main/config.json`) for all videos. The only per-video inputs are the
+manual SAM3 point prompts and the SAM3D anchor frame in `main/prompts/<video_id>.json`,
+which the course rules allow. Random seeds are fixed (`seed` in `config.json`).
 
 ## Running this implementation
 
@@ -59,12 +56,11 @@ keep the converted `mano_models/MANO_RIGHT.pkl` already used by the successful
 run. Keep SAM3, SAM3D, MoGe and HaPTIC in their existing Conda environments.
 
 To reuse a completed FoundationPose cache for a video with the same frames and
-prompt, use `--refine-cache` with its exact directory. For the current AWS
-`easy_01` cache:
+prompt, pass its directory with `--refine-cache`; only the refinement runs again:
 
 ```bash
 conda run --no-capture-output -n foundationpose python -u main/run.py run \
-  --video easy_01 --refine-cache work/easy_01/96c52adefe764ff8
+  --video easy_01 --refine-cache work/easy_01/<HASH>
 ```
 
 Both commands write to `results/`. To generate a video from a completed result:
@@ -74,14 +70,24 @@ conda run --no-capture-output -n foundationpose python tools/overlay.py \
   --video_id easy_02 --side-by-side
 ```
 
-The object mesh is scaled once before bidirectional anchor-based tracking.
-Candidate poses are evaluated by hand-occlusion-aware silhouette overlap
-and depth consistency. Sustained disagreement triggers registration.
-Short occlusions can use a stable recent hand-object relationship; holds
-between close accepted observations are interpolated. Unobserved sequence
-ends still receive poses. foundationpose.npz contains poses, initial scale
-and per-frame source. Thresholds in config.json are shared across videos.
-Refinement optimizes object scale and pose, then joint hand rotation and
-object pose, then selected finger flexion. Each frame uses its original
-HaPTIC hand translation throughout refinement. Output is in meters in the
-fixed OpenCV camera frame.
+## Pipeline
+
+1. **frames, masks**: frames are extracted and SAM3 propagates the committed point prompt
+   (object and right hand masks).
+2. **depth**: MoGe-3 gives metric depth and intrinsics. Per-frame depth is aligned to the
+   anchor frame using static background pixels (`depth_calibration.py`).
+3. **hand**: HaPTIC gives the MANO hand trajectory.
+4. **mesh**: SAM 3D Objects reconstructs the object at the anchor frame. Texture seam
+   vertices are welded before the largest connected part is kept (`geometry.py`).
+5. **foundationpose**: the mesh is scaled once at the anchor, then FoundationPose tracks
+   forward and backward from it. Candidates are scored by hand-occlusion-aware silhouette
+   overlap and depth consistency. Re-registration only accepts hypotheses within a bounded
+   rotation from the previous pose (symmetric shapes otherwise flip by about 180 degrees).
+6. **refine** (`refine.py`): TAPIR point tracks, object scale and pose, joint hand
+   rotation and object pose, then finger flexion. Afterwards one constant hand translation
+   per video is solved on frames where the object moves (`contact_offset.py`), followed by
+   small, temporally smooth per-frame shifts (at most 1.5 cm) that resolve hand-object
+   penetration.
+
+Output is in meters in the fixed OpenCV camera frame. All thresholds and weights in
+`config.json` are shared across videos.
