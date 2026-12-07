@@ -32,10 +32,31 @@ def contact_frames(fit, tips, pixels):
     return torch.cat(found)
 
 
+def moving_frames(fit, distance, window=5):
+    """Frames where the object travels, so the hand must really be holding it."""
+    centers = []
+    for ids in fit.chunks():
+        _, _, _, to, _, _, _, _ = fit.state(ids)
+        centers.append(to)
+    t = torch.cat(centers)
+    pad = torch.cat([t[:1].expand(3, -1), t, t[-1:].expand(3, -1)])
+    smooth = pad.unfold(0, 7, 1).median(dim=-1).values
+    i = torch.arange(len(t), device=t.device)
+    travel = smooth[(i + window).clamp_max(len(t) - 1)] - smooth[(i - window).clamp_min(0)]
+    return travel.norm(dim=1) > distance
+
+
 def solve_offset(fit, tips):
     cfg = fit.cfg["contact_offset"]
     with torch.no_grad():
-        active = contact_frames(fit, tips, cfg["pixels"])
+        active = None
+        if cfg.get("motion_m"):
+            moving = moving_frames(fit, cfg["motion_m"])
+            if int(moving.sum()) >= cfg["min_moving_frames"]:
+                active = moving
+        if active is None:
+            # The object hardly moves: fall back to image proximity.
+            active = contact_frames(fit, tips, cfg["pixels"])
     count = int(active.sum())
     if not count:
         print("Contact offset skipped: no contact frames", flush=True)

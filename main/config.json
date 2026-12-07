@@ -56,7 +56,9 @@
     "penetration_sigma": 0.004,
     "touch": 0.01,
     "lr": 0.002,
-    "steps": 40
+    "steps": 40,
+    "motion_m": 0.012,
+    "min_moving_frames": 30
   },
   "depenetration": {
     "tolerance": 0.003,
