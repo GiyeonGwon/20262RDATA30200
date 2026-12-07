@@ -57,5 +57,17 @@
     "touch": 0.01,
     "lr": 0.002,
     "steps": 40
+  },
+  "depenetration": {
+    "tolerance": 0.003,
+    "limit": 0.015,
+    "touch": 0.005,
+    "scale": 0.005,
+    "prior_scale": 0.01,
+    "prior_weight": 0.1,
+    "smooth_scale": 0.004,
+    "smooth_weight": 0.5,
+    "lr": 0.0007,
+    "steps": 60
   }
 }

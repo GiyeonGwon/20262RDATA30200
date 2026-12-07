@@ -320,6 +320,11 @@ def solve(root,name,work,mesh_path,anchor,cfg):
         offset = solve_offset(fit, TIPS)
         with torch.no_grad():
             fit.ht += offset
+    if cfg.get("depenetration"):
+        from contact_offset import resolve_penetration
+        shift = resolve_penetration(fit)
+        with torch.no_grad():
+            fit.ht += shift
     print(f"Final object scale multiplier {fit.logscale.exp().item():.3f}, hand translation scale {1 + fit.hand_scale.item():.3f}", flush=True)
     write_results(root,name,fit,mesh,work)
 

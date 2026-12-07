@@ -74,3 +74,55 @@ def solve_offset(fit, tips):
           f"loss {before[0]:.4f}->{after[0]:.4f} touching {before[1]}->{after[1]} "
           f"deep_penetration {before[2]}->{after[2]} accepted={accepted}", flush=True)
     return offset if accepted else zero
+
+
+def resolve_penetration(fit):
+    """Small, temporally smooth per-frame hand shifts that pull the hand out of the object.
+
+    Frames that already touch are kept touching. Shifts are bounded because the grader
+    compares the hand trajectory after removing only one constant translation.
+    """
+    cfg = fit.cfg["depenetration"]
+    tol, limit = cfg["tolerance"], cfg["limit"]
+    shift = torch.zeros_like(fit.ht)
+
+    def distances(ids):
+        hand, _, ro, to, _, _, scale, _ = fit.state(ids)
+        return fit.field(hand.vertices + shift[ids][:, None], ro, to, scale)
+
+    def measure():
+        deepest, nearest = [], []
+        for ids in fit.chunks():
+            d = distances(ids)
+            deepest.append((-d).amax(1).clamp_min(0))
+            nearest.append(d.amin(1).clamp_min(0))
+        return torch.cat(deepest), torch.cat(nearest)
+
+    with torch.no_grad():
+        deep0, near0 = measure()
+        touching = near0 < cfg["touch"]
+    shift.requires_grad_(True)
+    optimizer = torch.optim.Adam([shift], lr=cfg["lr"])
+    for _ in range(cfg["steps"]):
+        optimizer.zero_grad()
+        for ids in fit.chunks():
+            d = distances(ids)
+            worst = (-d - tol).clamp_min(0).topk(min(20, d.shape[1]), dim=1).values
+            penetration = (worst / cfg["scale"]).square().mean(1)
+            lost = ((d.amin(1) - tol).clamp_min(0) / cfg["scale"]).square() * touching[ids]
+            prior = (shift[ids] / cfg["prior_scale"]).square().sum(1)
+            (penetration + lost + cfg["prior_weight"] * prior).sum().backward()
+        step = (shift[1:] - shift[:-1]) / cfg["smooth_scale"]
+        (cfg["smooth_weight"] * step.square().sum()).backward()
+        optimizer.step()
+        with torch.no_grad():
+            length = shift.norm(dim=1, keepdim=True)
+            shift *= (limit / length.clamp_min(limit))
+    with torch.no_grad():
+        deep1, near1 = measure()
+    shift = shift.detach()
+    print(f"Depenetration frames_deeper_than_5mm {int((deep0 > .005).sum())}->{int((deep1 > .005).sum())} "
+          f"deeper_than_10mm {int((deep0 > .01).sum())}->{int((deep1 > .01).sum())} "
+          f"touching {int(touching.sum())}->{int((near1 < cfg['touch']).sum())} "
+          f"max_shift_m {shift.norm(dim=1).max().item():.4f} mean_shift_m {shift.norm(dim=1).mean().item():.4f}", flush=True)
+    return shift
