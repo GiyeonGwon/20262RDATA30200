@@ -315,6 +315,11 @@ def solve(root,name,work,mesh_path,anchor,cfg):
     count = len(list((root/"data"/name/"frames").glob("*.jpg")))
     fit = Fit(root,work,mesh,anchor,count,cfg)
     fit.fit(freeze_hand_translation=True, tracking=(work, mesh))
+    if cfg.get("contact_offset"):
+        from contact_offset import solve_offset
+        offset = solve_offset(fit, TIPS)
+        with torch.no_grad():
+            fit.ht += offset
     print(f"Final object scale multiplier {fit.logscale.exp().item():.3f}, hand translation scale {1 + fit.hand_scale.item():.3f}", flush=True)
     write_results(root,name,fit,mesh,work)
 

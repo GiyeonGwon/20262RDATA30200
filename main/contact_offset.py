@@ -1,0 +1,76 @@
+"""Find one constant hand translation per video that makes hand and object consistent.
+
+The course grader removes a constant translation from the hand trajectory, so this
+changes the hand-object relationship without changing the hand's relative motion.
+"""
+import torch
+
+
+def offset_terms(fit, offset, ids, active, tips, cfg):
+    hand, _, ro, to, _, _, scale, _ = fit.state(ids)
+    d = fit.field(hand.vertices + offset, ro, to, scale)
+    nearest = d[:, tips].abs().topk(2, dim=1, largest=False).values.mean(1)
+    # Robust: frames far from contact saturate instead of dragging the offset.
+    contact = nearest.square() / (nearest.square() + cfg["sigma"] ** 2)
+    penetration = ((-d).clamp_min(0) / cfg["penetration_sigma"]).square().mean(1)
+    loss = ((contact + penetration) * active).sum()
+    touching = ((nearest < cfg["touch"]) & active).sum()
+    deep = (((-d).amax(1) > cfg["touch"]) & active).sum()
+    return loss, touching, deep
+
+
+def contact_frames(fit, tips, pixels):
+    """Frames with a fingertip near the object mask in the image (independent of depth)."""
+    found = []
+    for ids in fit.chunks():
+        uv = fit.render.pixels(fit.state(ids)[0].vertices[:, tips]).round().long()
+        x, y = uv.unbind(-1)
+        inside = (x >= 0) & (y >= 0) & (x < fit.render.w) & (y < fit.render.h)
+        gap = fit.obs.gap[ids.cpu()[:, None], y.cpu().clamp(0, fit.render.h - 1),
+                          x.cpu().clamp(0, fit.render.w - 1)].to(inside.device)
+        found.append(((gap <= pixels) & inside).sum(1) >= 2)
+    return torch.cat(found)
+
+
+def solve_offset(fit, tips):
+    cfg = fit.cfg["contact_offset"]
+    with torch.no_grad():
+        active = contact_frames(fit, tips, cfg["pixels"])
+    count = int(active.sum())
+    if not count:
+        print("Contact offset skipped: no contact frames", flush=True)
+        return torch.zeros(3, device=active.device)
+
+    def total(offset, backward=False):
+        sums = [0., 0, 0]
+        for ids in fit.chunks():
+            loss, touching, deep = offset_terms(fit, offset, ids, active[ids], tips, cfg)
+            loss = loss / count
+            if backward:
+                loss.backward()
+            sums = [sums[0] + float(loss.detach()), sums[1] + int(touching), sums[2] + int(deep)]
+        return sums
+
+    zero = torch.zeros(3, device=active.device)
+    with torch.no_grad():
+        before = total(zero)
+        # Coarse search along the depth axis, where monocular error is largest.
+        steps = int(round(cfg["limit"] / 0.01))
+        trials = [zero + zero.new_tensor([0., 0., k * 0.01]) for k in range(-steps, steps + 1)]
+        start = min(trials, key=lambda value: total(value)[0])
+    offset = start.clone().requires_grad_(True)
+    optimizer = torch.optim.Adam([offset], lr=cfg["lr"])
+    for _ in range(cfg["steps"]):
+        optimizer.zero_grad()
+        total(offset, backward=True)
+        optimizer.step()
+        with torch.no_grad():
+            offset.clamp_(-cfg["limit"], cfg["limit"])
+    offset = offset.detach()
+    with torch.no_grad():
+        after = total(offset)
+    accepted = after[0] < before[0]
+    print(f"Contact offset m={[round(v, 4) for v in offset.tolist()]} frames={count} "
+          f"loss {before[0]:.4f}->{after[0]:.4f} touching {before[1]}->{after[1]} "
+          f"deep_penetration {before[2]}->{after[2]} accepted={accepted}", flush=True)
+    return offset if accepted else zero

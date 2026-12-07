@@ -126,17 +126,17 @@ def track(work, anchor, settings):
             label = 'track'
             bad = bad+1 if observable and not accepted else 0
             if bad >= settings['retry_frames']:
+                max_turn = min(settings.get('reregister_degrees_per_frame', 25.0) * abs(i - last),
+                               settings.get('reregister_max_degrees', 90.0))
                 alternative,vis2,score2 = register(
                     est, K, rgb, d, mask,
-                    lambda p: quality(p,vertices,faces,renderer,mask,hand,d,diameter), top_k)
+                    lambda p: quality(p,vertices,faces,renderer,mask,hand,d,diameter), top_k,
+                    reference=poses[last, :3, :3], max_degrees=max_turn)
                 delta_rotation = poses[last, :3, :3].T @ alternative[:3, :3]
                 turn = np.degrees(Rotation.from_matrix(delta_rotation).magnitude())
-                max_turn = settings.get('reregister_degrees_per_frame', 25.0) * abs(i - last)
-                large_turn = turn > max_turn
-                margin = settings.get('reregister_large_turn_margin', 0.10) if large_turn else 0.0
                 min_visibility = settings['min_visibility']
                 min_score = settings['min_score']
-                required_score = score + margin
+                required_score = score
                 accept_registration = (
                     vis2 >= min_visibility and score2 >= min_score and score2 > required_score
                 )
@@ -147,7 +147,7 @@ def track(work, anchor, settings):
                     f'track_visibility={visibility:.4f} register_visibility={vis2:.4f} '
                     f'min_visibility={min_visibility:.4f} track_score={score:.4f} '
                     f'register_score={score2:.4f} min_score={min_score:.4f} '
-                    f'score_gain={score2 - score:.4f} margin={margin:.4f} '
+                    f'score_gain={score2 - score:.4f} '
                     f'required_score_exclusive={required_score:.4f}',
                     flush=True,
                 )

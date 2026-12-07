@@ -12,7 +12,8 @@
       1.4,
       1.7
     ],
-    "registration_top_k": 8
+    "registration_top_k": 8,
+    "reregister_max_degrees": 90.0
   },
   "hand_depth_limit": 0.03,
   "hand_depth_prior": 0.04,
@@ -47,5 +48,14 @@
   },
   "translation_smooth_unit": 0.1,
   "hand_scale_limit": 0.15,
-  "hand_scale_prior": 0.04
+  "hand_scale_prior": 0.04,
+  "contact_offset": {
+    "limit": 0.08,
+    "pixels": 10,
+    "sigma": 0.02,
+    "penetration_sigma": 0.004,
+    "touch": 0.01,
+    "lr": 0.002,
+    "steps": 40
+  }
 }
