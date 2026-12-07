@@ -12,6 +12,7 @@ from pytorch3d.transforms import axis_angle_to_matrix, matrix_to_axis_angle
 
 from geometry import (DistanceField, Observations, Renderer,
                       observed_loss, prepare_mesh)
+from smoothing import smooth_rotations, smooth_time
 
 # MANO kinematic order: index, middle, little, ring, thumb. These are skin vertices.
 TIPS = [317, 444, 673, 556, 745]
@@ -46,6 +47,11 @@ class Fit:
         neutral = self.model(betas=shape,global_orient=self.pose0[:,0],
                              hand_pose=self.pose0[:,1:].reshape(count,45)).vertices
         self.ht0 = self.tensor(init["centroid"])-neutral.mean(1)
+        sigma = cfg.get("hand_smooth_sigma", 0)
+        if sigma > 0:
+            self.ht0 = smooth_time(self.ht0, sigma)
+            self.hr0 = smooth_rotations(self.hr0, sigma)
+            self.local0 = smooth_rotations(self.local0, sigma)
         self.hand_scale = torch.zeros((), device=self.device)
         self.dz = torch.zeros_like(self.ht0[:, :1])
         self.depth_gate = torch.zeros_like(self.dz)

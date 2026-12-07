@@ -71,5 +71,6 @@
     "smooth_weight": 0.5,
     "lr": 0.0007,
     "steps": 60
-  }
+  },
+  "hand_smooth_sigma": 1.5
 }
